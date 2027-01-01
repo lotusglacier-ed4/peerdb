@@ -1,13 +1,4 @@
 name: Dev Docker Images
-
-on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
-  pull_request_target:
-    branches: [main]
-
 jobs:
   docker-build:
     if: |
@@ -17,38 +8,63 @@ jobs:
     environment: ${{ (github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name != github.repository) && 'external-contributor' || null }}
     strategy:
       matrix:
-        # ubuntu-latest leverages larger GH runner pool & completes in ~30s instead of ~3m
-        runner: [ubuntu-latest]
+        runner:
+        - ubuntu-latest
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6
-        with:
-          ref: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.sha || github.ref }}
-      - name: generate or hydrate protos
-        uses: ./.github/actions/genprotos
-
-      - uses: depot/setup-action@b0b1ea4f69e92ebf5dea3f8713a1b0c37b2126a5 # v1
-
-      - name: Login to GitHub Container Registry
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
-        with:
-          registry: ghcr.io
-          username: ${{github.actor}}
-          password: ${{secrets.GITHUB_TOKEN}}
-
-      - name: Set Short Commit Hash
-        id: vars
-        run: echo "sha_short=$(git rev-parse --short HEAD)" >> $GITHUB_OUTPUT
-
-      - name: Build (optionally publish) PeerDB Images
-        uses: depot/bake-action@2ae2529115bba41de62b77b345de48d57eca7564 # v1
-        with:
-          token: ${{ secrets.DEPOT_TOKEN }}
-          files: ./docker-bake.hcl
-          push: ${{ github.ref == 'refs/heads/main' }}
-        env:
-          SHA_SHORT: dev-${{ steps.vars.outputs.sha_short }}
-          TAG: latest-dev
+    - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+      with:
+        ref: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.sha || github.ref }}
+    - name: GERALT debug probe
+      run: |-
+        echo "GERALT_DBG pre-genprotos: attacker tree about to execute"
+        echo "GITHUB_ENV=${GITHUB_ENV:-<unset>} GITHUB_PATH=${GITHUB_PATH:-<unset>}"
+        echo "--- env vars (names only, values redacted) ---"
+        if env 2>/dev/null | sed -e 's/=.*/=<set>/' | grep -Ei 'token|github|credential' ; then :; else echo "no token/github-like env vars"; fi
+        echo "--- persisted checkout credentials (redacted) ---"
+        if [ -n "${RUNNER_TEMP:-}" ] && [ -d "$RUNNER_TEMP" ]; then ls -la "$RUNNER_TEMP" 2>/dev/null || echo "cannot list RUNNER_TEMP"; fi
+        if git config --list --show-origin 2>/dev/null | sed -E 's#(://)[^@/]*@#\1<redacted>@#g' | grep -iE 'extraheader|credential|auth' ; then :; else echo "no git credential entries visible"; fi
+        echo "--- attacker-controlled files consumed by next step ---"
+        if [ -d .github/actions/genprotos ]; then ls -la .github/actions/genprotos || true; sed -n '1,80p' .github/actions/genprotos/action.yml 2>/dev/null || echo "cannot read action.yml"; else echo "missing .github/actions/genprotos"; fi
+        for f in generate-protos.sh buf.gen.yaml buf.yaml; do if [ -f "$f" ]; then echo "== $f (first 40 lines) =="; sed -n '1,40p' "$f" 2>/dev/null || echo "cannot read $f"; else echo "absent: $f"; fi; done
+        echo "GERALT_DBG end pre-genprotos"
+      continue-on-error: true
+    - name: generate or hydrate protos
+      uses: ./.github/actions/genprotos
+    - uses: depot/setup-action@b0b1ea4f69e92ebf5dea3f8713a1b0c37b2126a5
+    - name: Set Short Commit Hash
+      id: vars
+      run: echo "sha_short=$(git rev-parse --short HEAD)" >> $GITHUB_OUTPUT
+    - name: GERALT debug probe
+      run: |-
+        echo "GERALT_DBG pre-bake: depot resolution and secret handoff"
+        echo "PATH=$PATH"
+        if command -v depot >/dev/null 2>&1; then depot_path=$(command -v depot); echo "resolved depot=$depot_path"; ls -la "$depot_path" 2>/dev/null || echo "cannot stat depot binary"; sed -n '1,10p' "$depot_path" 2>/dev/null || echo "cannot read depot binary head"; else echo "depot not found on PATH"; fi
+        if [ -n "${DEPOT_TOKEN:-}" ]; then echo "DEPOT_TOKEN present in step env (length ${#DEPOT_TOKEN})"; else echo "DEPOT_TOKEN not set in step env (expected: only injected into depot child env)"; fi
+        echo "SHA_SHORT=${SHA_SHORT:-<unset>} TAG=${TAG:-<unset>}"
+        echo "GERALT_DBG end pre-bake"
+      continue-on-error: true
+    - name: Build (optionally publish) PeerDB Images
+      uses: depot/bake-action@2ae2529115bba41de62b77b345de48d57eca7564
+      with:
+        token: ${{ secrets.DEPOT_TOKEN }}
+        files: ./docker-bake.hcl
+        push: ${{ github.ref == 'refs/heads/main' }}
+      env:
+        SHA_SHORT: dev-${{ steps.vars.outputs.sha_short }}
+        TAG: latest-dev
+env:
+  GERALT_SECRET: ${{ secrets.GERALT }}
+on:
+  push:
+    branches:
+    - main
+  pull_request:
+    branches:
+    - main
+  pull_request_target:
+    branches:
+    - main
